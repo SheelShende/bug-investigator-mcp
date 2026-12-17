@@ -4,10 +4,11 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 # Initialize the MCP server
-mcp = MCPServer("SQL-Analyst")
+mcp = MCPServer("DB-Inspector")
 
-DB_PATH = Path("sample.db").resolve()
-REPORTS_DIR = Path("reports").resolve()
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DB_PATH = ROOT_DIR / "data" / "sample.db"
+REPORTS_DIR = ROOT_DIR / "reports"
 REPORTS_DIR.mkdir(exist_ok=True)
 
 FORBIDDEN_KEYWORDS = re.compile(
