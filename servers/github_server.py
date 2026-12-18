@@ -64,7 +64,11 @@ async def get_recent_commits(repo: str = "", limit: int = 5) -> str:
     url = f"{GITHUB_API}/repos/{target}/commits"
 
     try:
-        async with httpx.AsyncClient(headers=_get_headers(), timeout=15.0) as client:
+        async with httpx.AsyncClient(
+    headers=_get_headers(),
+    timeout=15.0,
+    follow_redirects=True,
+) as client:
             resp = await client.get(url, params={"per_page": per_page})
         if resp.status_code != 200:
             return _format_http_error(resp, f"commits for {target}")
