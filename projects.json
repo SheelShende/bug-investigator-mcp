@@ -12,10 +12,10 @@
     },
     "prod-api": {
       "description": "Live production backend (Render + PostgreSQL)",
-      "github_repo": "SheelShende/your-prod-repo",
+      "github_repo": "SheelShende/Medicine-Recognition-System",
       "github_token_env": "GITHUB_TOKEN",
       "log_provider": "render",
-      "log_target": "srv-xxxxxxxxxxxx",
+      "log_target": "srv-dcekhpmgekts73c6g49g",
       "log_api_key_env": "RENDER_API_KEY",
       "db_type": "postgres",
       "db_url_env": "PROD_API_DATABASE_URL"
