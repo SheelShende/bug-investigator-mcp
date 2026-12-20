@@ -29,9 +29,13 @@ def _get_headers() -> dict[str, str]:
 
 
 def _resolve_repo(repo: str) -> tuple[str | None, str | None]:
-    target = (repo or os.getenv("DEFAULT_GITHUB_REPO", "")).strip()
+    target = (
+        repo
+        or os.getenv("ACTIVE_GITHUB_REPO", "")
+        or os.getenv("DEFAULT_GITHUB_REPO", "")
+    ).strip()
     if not target:
-        return None, "Error: No repo provided and DEFAULT_GITHUB_REPO is not set in .env."
+        return None, "Error: No repo provided and no active/default GitHub repo configured."
     if not REPO_PATTERN.match(target):
         return None, f"Error: Invalid repo format '{target}'. Expected 'owner/repo'."
     return target, None

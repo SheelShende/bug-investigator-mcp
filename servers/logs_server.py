@@ -1,10 +1,13 @@
 import re
+import os
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 mcp = MCPServer("Logs-Inspector")
 
-LOG_FILE = Path(__file__).resolve().parent.parent / "data" / "prod.log"
+ROOT_DIR = Path(__file__).resolve().parent.parent
+_raw_log = os.getenv("ACTIVE_LOG_TARGET", "data/prod.log")
+LOG_FILE = Path(_raw_log) if Path(_raw_log).is_absolute() else (ROOT_DIR / _raw_log).resolve()
 MAX_CHARS = 4000
 TIMESTAMP_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\b")
 

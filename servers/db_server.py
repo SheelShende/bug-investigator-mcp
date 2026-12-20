@@ -1,4 +1,5 @@
 import re
+import os
 import sqlite3
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer
@@ -7,7 +8,8 @@ from mcp.server.mcpserver import MCPServer
 mcp = MCPServer("DB-Inspector")
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT_DIR / "data" / "sample.db"
+_raw_db = os.getenv("ACTIVE_DB_TARGET", "data/sample.db")
+DB_PATH = Path(_raw_db) if Path(_raw_db).is_absolute() else (ROOT_DIR / _raw_db).resolve()
 REPORTS_DIR = ROOT_DIR / "reports"
 REPORTS_DIR.mkdir(exist_ok=True)
 
