@@ -6,17 +6,27 @@ import {
   Send,
   Square,
   RotateCcw,
-  Sparkles,
   Copy,
   Check,
   Download,
   AlertTriangle,
+  Loader2,
+  Command,
+  FileText,
+  RefreshCw,
+  PanelLeftClose,
+  PanelLeftOpen,
+  FolderGit2,
   Terminal,
   GitBranch,
   Database,
-  Loader2,
+  ArrowRight,
+  Layers,
 } from "lucide-react";
+import McpTopology from "./components/McpTopology";
 import TracePanel from "./components/TracePanel";
+import ReportModal from "./components/ReportModal";
+import CommandPalette from "./components/CommandPalette";
 import {
   clearSession,
   fetchProjectStatus,
@@ -26,16 +36,70 @@ import {
   streamInvestigation,
 } from "./lib/api";
 
-const SAMPLE_PROMPTS = {
+const INCIDENT_SCENARIOS = {
   "demo-shop": [
-    "Users are hitting 500 errors on checkout. Investigate the logs, find the offending commit, verify the DB schema, and export a post-mortem named checkout_500_report.",
-    "Summarize the log error counts and list which users from the error logs exist in the database.",
-    "Inspect the latest 3 commits and check if any changed files touch SQL queries.",
+    {
+      id: "checkout-500",
+      severity: "P0 INCIDENT",
+      sevClass: "sev-p0",
+      title: "Checkout 500 Crash Triage",
+      summary: "Correlate prod.log exceptions with the breaking commit diff, verify the SQLite schema, and export a post-mortem.",
+      servers: ["logs", "github", "db"],
+      prompt:
+        "Users are hitting 500 errors on checkout. Investigate the logs, find the offending commit, verify the DB schema, check which affected users exist in the database, and export a Markdown post-mortem named checkout_500_postmortem.",
+    },
+    {
+      id: "impact-audit",
+      severity: "BLAST RADIUS",
+      sevClass: "sev-warn",
+      title: "Affected Customer Lookup",
+      summary: "Extract failing user IDs from error logs and run a read-only SQL join to identify impacted accounts.",
+      servers: ["logs", "db"],
+      prompt:
+        "Summarize the log error counts and run a read-only query to list the names, emails, and plans of all users impacted by the recent errors.",
+    },
+    {
+      id: "commit-drift",
+      severity: "SCHEMA DRIFT",
+      sevClass: "sev-info",
+      title: "Recent Commits vs. Live Schema",
+      summary: "Inspect the latest commits and cross-check every referenced column against the live database tables.",
+      servers: ["github", "db"],
+      prompt:
+        "Inspect the latest 3 commits and their diffs, then verify whether all columns referenced in the code exist in the current database schema.",
+    },
   ],
   default: [
-    "Check the latest logs from the last 72 hours for any errors or warnings, inspect the latest 3 commits, and verify the database schema.",
-    "List all tables in the active database and check recent commits for any schema-related changes.",
-    "Search the logs for 500 errors or exceptions and summarize what might be failing.",
+    {
+      id: "live-health",
+      severity: "LIVE AUDIT",
+      sevClass: "sev-p0",
+      title: "72h Production Incident Sweep",
+      summary: "Scan live cloud logs for errors or 5xx responses, cross-check recent commits, and verify Postgres tables.",
+      servers: ["logs", "github", "db"],
+      prompt:
+        "Check the logs from the last 72 hours for any errors, exceptions, or warnings, inspect the latest 3 commits in the repository, and verify the live database tables and columns.",
+    },
+    {
+      id: "schema-check",
+      severity: "SCHEMA DRIFT",
+      sevClass: "sev-info",
+      title: "Repository vs. Database Schema Audit",
+      summary: "Compare recent backend code changes against the active production schema.",
+      servers: ["github", "db"],
+      prompt:
+        "List all tables in the active database, describe their columns, and inspect recent GitHub commits to verify whether backend models match the live schema.",
+    },
+    {
+      id: "log-search",
+      severity: "LOG TELEMETRY",
+      sevClass: "sev-warn",
+      title: "5xx & Exception Pattern Scan",
+      summary: "Query recent log volumes, error counts, and pinpoint recurring runtime exceptions.",
+      servers: ["logs"],
+      prompt:
+        "Fetch log statistics and search the last 72 hours of logs for any 500 errors, timeouts, or exceptions, and summarize your findings.",
+    },
   ],
 };
 
@@ -56,18 +120,22 @@ export default function App() {
   const [bootingProject, setBootingProject] = useState(false);
   const [bootError, setBootError] = useState("");
 
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
   const [sessionId, setSessionId] = useState("");
   const [messages, setMessages] = useState([]);
   const [traces, setTraces] = useState([]);
   const [prompt, setPrompt] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [liveStatus, setLiveStatus] = useState("");
+  const [activeServer, setActiveServer] = useState("");
+  const [activeTool, setActiveTool] = useState("");
   const [copiedId, setCopiedId] = useState(null);
 
   const [reports, setReports] = useState([]);
   const [loadingReports, setLoadingReports] = useState(false);
-  const [selectedReport, setSelectedReport] = useState("");
-  const [reportContent, setReportContent] = useState("");
+  const [modalReport, setModalReport] = useState({ filename: "", content: "" });
 
   const abortRef = useRef(null);
   const chatEndRef = useRef(null);
@@ -78,7 +146,7 @@ export default function App() {
       const data = await fetchReports();
       setReports(data.reports || []);
     } catch {
-      // ignore if backend not up yet
+      // ignore if backend not reachable yet
     } finally {
       setLoadingReports(false);
     }
@@ -111,7 +179,7 @@ export default function App() {
         }
       } catch (err) {
         setBootError(
-          `Cannot reach FastAPI backend (${err.message}). Make sure uvicorn is running on port 8000.`
+          `Backend unreachable (${err.message}). Start FastAPI with: python -m uvicorn api:app --reload --port 8000`
         );
       }
       await loadReports();
@@ -122,6 +190,20 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, liveStatus]);
 
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+        setModalReport({ filename: "", content: "" });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const handleProjectChange = async (newProject) => {
     if (newProject === activeProject || isStreaming) return;
     setActiveProject(newProject);
@@ -129,6 +211,8 @@ export default function App() {
     setMessages([]);
     setTraces([]);
     setLiveStatus("");
+    setActiveServer("");
+    setActiveTool("");
     await hydrateProject(newProject);
   };
 
@@ -145,12 +229,16 @@ export default function App() {
     setMessages([]);
     setTraces([]);
     setLiveStatus("");
+    setActiveServer("");
+    setActiveTool("");
   };
 
   const handleStop = () => {
     abortRef.current?.abort();
     setIsStreaming(false);
-    setLiveStatus("Investigation stopped by user.");
+    setActiveServer("");
+    setActiveTool("");
+    setLiveStatus("Investigation halted by operator.");
   };
 
   const handleSend = async (customPrompt) => {
@@ -161,7 +249,7 @@ export default function App() {
     setMessages((prev) => [...prev, userMsg]);
     setPrompt("");
     setIsStreaming(true);
-    setLiveStatus("Routing investigation to MCP servers...");
+    setLiveStatus("Planning cross-server investigation...");
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -178,7 +266,9 @@ export default function App() {
           } else if (ev.type === "status") {
             setLiveStatus(ev.message);
           } else if (ev.type === "tool_call") {
-            setLiveStatus(`Calling [${ev.server}] ${ev.tool}...`);
+            setActiveServer(ev.server);
+            setActiveTool(ev.tool);
+            setLiveStatus(`Executing ${ev.server}.${ev.tool}()`);
             setTraces((prev) => [
               ...prev,
               {
@@ -188,11 +278,16 @@ export default function App() {
                 tool: ev.tool,
                 args: ev.args,
                 status: "running",
+                startedAt: Date.now(),
+                durationMs: null,
                 preview: "",
                 output: "",
               },
             ]);
           } else if (ev.type === "tool_result") {
+            setActiveServer("");
+            setActiveTool("");
+            setLiveStatus("Correlating evidence...");
             setTraces((prev) => {
               const next = [...prev];
               const idx = next.findIndex(
@@ -200,9 +295,11 @@ export default function App() {
               );
               const targetIdx = idx !== -1 ? idx : next.length - 1;
               if (targetIdx >= 0) {
+                const startedAt = next[targetIdx].startedAt || Date.now();
                 next[targetIdx] = {
                   ...next[targetIdx],
                   status: ev.output?.startsWith("Error:") ? "error" : "done",
+                  durationMs: Math.max(1, Date.now() - startedAt),
                   preview: ev.preview,
                   output: ev.output,
                 };
@@ -225,6 +322,8 @@ export default function App() {
             ]);
             setLiveStatus("");
           } else if (ev.type === "done") {
+            setActiveServer("");
+            setActiveTool("");
             setLiveStatus("");
           }
         },
@@ -238,6 +337,8 @@ export default function App() {
       }
     } finally {
       setIsStreaming(false);
+      setActiveServer("");
+      setActiveTool("");
       abortRef.current = null;
     }
   };
@@ -248,156 +349,253 @@ export default function App() {
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const handleSelectReport = async (filename) => {
-    setSelectedReport(filename);
+  const handleOpenReport = async (filename) => {
+    setModalReport({ filename, content: "" });
     try {
       const text = await fetchReportContent(filename);
-      setReportContent(text);
+      setModalReport({ filename, content: text });
     } catch (err) {
-      setReportContent(`Error loading report: ${err.message}`);
+      setModalReport({ filename, content: `Error loading report: ${err.message}` });
     }
   };
 
   const handleDownloadReport = async (filename) => {
     const text =
-      selectedReport === filename && reportContent
-        ? reportContent
+      modalReport.filename === filename && modalReport.content
+        ? modalReport.content
         : await fetchReportContent(filename);
     triggerDownload(filename, text);
   };
 
-  const sampleList = SAMPLE_PROMPTS[activeProject] || SAMPLE_PROMPTS.default;
-  const serverCounts = projectStatus?.servers || {};
+  const scenarios = INCIDENT_SCENARIOS[activeProject] || INCIDENT_SCENARIOS.default;
 
   return (
-    <div className="console-shell">
+    <div className="obsidian-shell">
+      {/* Slim Top Command Bar */}
       <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Bug size={18} />
-          </div>
-          <div>
-            <h1>Bug Investigator</h1>
-            <span className="brand-sub">Multi-Server MCP Triage Console</span>
+        <div className="topbar-left">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+          >
+            {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+          </button>
+
+          <div className="brand">
+            <span className="brand-mark">
+              <Bug size={14} />
+            </span>
+            <span className="brand-name">Bug Investigator</span>
+            <span className="brand-sep">/</span>
+            <span className="brand-project">{activeProject || "connecting"}</span>
           </div>
         </div>
 
-        <div className="topbar-controls">
-          <label className="project-picker">
-            <span>Project</span>
-            <select
-              value={activeProject}
-              onChange={(e) => handleProjectChange(e.target.value)}
-              disabled={isStreaming || projects.length === 0}
-            >
-              {projects.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.name} ({p.log_provider} · {p.db_type})
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="server-pills">
-            {bootingProject ? (
-              <span className="pill pill-booting">
-                <Loader2 size={12} className="spin" /> Booting MCP servers...
-              </span>
-            ) : (
-              <>
-                <span className={`pill ${serverCounts.logs ? "pill-ok" : "pill-off"}`}>
-                  <Terminal size={12} /> Logs ({serverCounts.logs?.length || 0})
-                </span>
-                <span className={`pill ${serverCounts.github ? "pill-ok" : "pill-off"}`}>
-                  <GitBranch size={12} /> GitHub ({serverCounts.github?.length || 0})
-                </span>
-                <span className={`pill ${serverCounts.db ? "pill-ok" : "pill-off"}`}>
-                  <Database size={12} /> DB ({serverCounts.db?.length || 0})
-                </span>
-              </>
-            )}
-          </div>
+        <div className="topbar-right">
+          <button
+            type="button"
+            className="cmd-trigger"
+            onClick={() => setPaletteOpen(true)}
+            title="Open Command Palette (Ctrl+K)"
+          >
+            <Command size={12} />
+            <span>Quick actions</span>
+            <kbd>Ctrl K</kbd>
+          </button>
 
           <button
             type="button"
-            className="reset-btn"
+            className="ghost-btn"
             onClick={handleResetChat}
             disabled={isStreaming}
-            title="Start a fresh investigation"
           >
-            <RotateCcw size={14} /> New Session
+            <RotateCcw size={13} />
+            <span>New Session</span>
           </button>
         </div>
       </header>
 
       {bootError && (
-        <div className="banner-error">
-          <AlertTriangle size={15} />
+        <div className="error-strip">
+          <AlertTriangle size={14} />
           <span>{bootError}</span>
         </div>
       )}
 
-      {projectStatus && (
-        <div className="context-strip">
-          <span>
-            <strong>Repo:</strong> {projectStatus.github_repo}
-          </span>
-          <span>
-            <strong>Logs:</strong> {projectStatus.log_provider} ({projectStatus.log_target})
-          </span>
-          <span>
-            <strong>DB:</strong> {projectStatus.db_type} ({projectStatus.db_target})
-          </span>
-          {projectStatus.schema_warning && (
-            <span className="warn-text">Schema warning: {projectStatus.schema_warning}</span>
-          )}
-        </div>
-      )}
-
-      <main className="workspace">
-        <section className="chat-column">
-          <div className="chat-scroll">
-            {messages.length === 0 ? (
-              <div className="empty-state">
-                <div className="empty-badge">
-                  <Sparkles size={14} /> Ready to triage {activeProject || "incident"}
-                </div>
-                <h2>Investigate across logs, commits, and live schemas</h2>
-                <p>
-                  Describe a production bug below or launch a sample triage query to watch Gemini
-                  correlate evidence across all three MCP servers.
-                </p>
-                <div className="sample-grid">
-                  {sampleList.map((sample, i) => (
+      {/* 3-Pane Workspace */}
+      <div className={`workspace ${sidebarOpen ? "" : "sidebar-collapsed"}`}>
+        {/* Left Navigation & Reports Rail */}
+        {sidebarOpen && (
+          <aside className="left-rail">
+            <div className="rail-section">
+              <div className="rail-heading">
+                <Layers size={12} />
+                <span>Projects</span>
+              </div>
+              <div className="project-list">
+                {projects.map((p) => {
+                  const isCurrent = p.name === activeProject;
+                  return (
                     <button
-                      key={i}
+                      key={p.name}
                       type="button"
-                      className="sample-chip"
-                      onClick={() => handleSend(sample)}
+                      className={`project-card ${isCurrent ? "active" : ""}`}
+                      onClick={() => handleProjectChange(p.name)}
+                      disabled={isStreaming}
+                    >
+                      <div className="project-card-top">
+                        <span className={`proj-dot ${isCurrent && projectStatus ? "live" : ""}`} />
+                        <span className="project-name">{p.name}</span>
+                        {p.is_default && <span className="mini-badge">default</span>}
+                      </div>
+                      <span className="project-stack">
+                        {p.log_provider} · {p.db_type}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {projectStatus && (
+              <div className="rail-section">
+                <div className="rail-heading">
+                  <FolderGit2 size={12} />
+                  <span>Active Context</span>
+                </div>
+                <div className="context-card">
+                  <div className="ctx-row">
+                    <span>Repo</span>
+                    <code title={projectStatus.github_repo}>
+                      {projectStatus.github_repo.split("/")[1] || projectStatus.github_repo}
+                    </code>
+                  </div>
+                  <div className="ctx-row">
+                    <span>Logs</span>
+                    <code>{projectStatus.log_provider}</code>
+                  </div>
+                  <div className="ctx-row">
+                    <span>Database</span>
+                    <code>{projectStatus.db_type}</code>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="rail-section rail-reports">
+              <div className="rail-heading-row">
+                <div className="rail-heading">
+                  <FileText size={12} />
+                  <span>Post-Mortems ({reports.length})</span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  onClick={loadReports}
+                  disabled={loadingReports}
+                  title="Refresh reports"
+                >
+                  <RefreshCw size={12} className={loadingReports ? "spin" : ""} />
+                </button>
+              </div>
+              <div className="rail-report-list">
+                {reports.length === 0 ? (
+                  <span className="rail-empty">No exported reports yet.</span>
+                ) : (
+                  reports.map((rep) => (
+                    <button
+                      key={rep.filename}
+                      type="button"
+                      className="rail-report-item"
+                      onClick={() => handleOpenReport(rep.filename)}
+                    >
+                      <FileText size={12} />
+                      <span className="rail-report-name">{rep.filename}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </aside>
+        )}
+
+        {/* Center Triage Canvas */}
+        <section className="center-canvas">
+          <McpTopology
+            projectStatus={projectStatus}
+            booting={bootingProject}
+            activeServer={activeServer}
+            activeTool={activeTool}
+            traces={traces}
+          />
+
+          <div className="canvas-scroll">
+            {messages.length === 0 ? (
+              <div className="launcher">
+                <div className="launcher-header">
+                  <span className="launcher-kicker">Autonomous Root-Cause Triage</span>
+                  <h1>Investigate across logs, commits &amp; live schemas</h1>
+                  <p>
+                    Select an incident playbook below or describe a production symptom. Every tool
+                    call streams live across your isolated MCP servers.
+                  </p>
+                </div>
+
+                <div className="scenario-grid">
+                  {scenarios.map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      className="scenario-card"
+                      onClick={() => handleSend(sc.prompt)}
                       disabled={isStreaming || bootingProject || !projectStatus}
                     >
-                      {sample}
+                      <div className="scenario-top">
+                        <span className={`sev-badge ${sc.sevClass}`}>{sc.severity}</span>
+                        <ArrowRight size={13} className="scenario-arrow" />
+                      </div>
+                      <h3>{sc.title}</h3>
+                      <p>{sc.summary}</p>
+                      <div className="scenario-servers">
+                        {sc.servers.includes("logs") && (
+                          <span className="mini-srv srv-logs">
+                            <Terminal size={10} /> Logs
+                          </span>
+                        )}
+                        {sc.servers.includes("github") && (
+                          <span className="mini-srv srv-github">
+                            <GitBranch size={10} /> GitHub
+                          </span>
+                        )}
+                        {sc.servers.includes("db") && (
+                          <span className="mini-srv srv-db">
+                            <Database size={10} /> DB
+                          </span>
+                        )}
+                      </div>
                     </button>
                   ))}
                 </div>
               </div>
             ) : (
-              <div className="message-list">
+              <div className="feed">
                 {messages.map((msg) => (
-                  <article key={msg.id} className={`msg msg-${msg.role}`}>
-                    <div className="msg-header">
-                      <span className="msg-role">
+                  <article key={msg.id} className={`brief brief-${msg.role}`}>
+                    <div className="brief-head">
+                      <span className="brief-label">
                         {msg.role === "user"
-                          ? "Operator"
+                          ? "Incident Query"
                           : msg.role === "error"
-                          ? "System Error"
-                          : "Bug Investigator"}
+                          ? "Runtime Error"
+                          : "Root-Cause Analysis"}
                       </span>
                       {msg.role === "assistant" && (
-                        <div className="msg-actions">
+                        <div className="brief-actions">
                           <button
                             type="button"
-                            className="small-btn"
+                            className="ghost-btn sm"
                             onClick={() => handleCopy(msg.id, msg.text)}
                           >
                             {copiedId === msg.id ? <Check size={12} /> : <Copy size={12} />}
@@ -405,17 +603,17 @@ export default function App() {
                           </button>
                           <button
                             type="button"
-                            className="small-btn"
+                            className="ghost-btn sm"
                             onClick={() =>
-                              triggerDownload(`${activeProject || "incident"}-report.md`, msg.text)
+                              triggerDownload(`${activeProject || "incident"}-brief.md`, msg.text)
                             }
                           >
-                            <Download size={12} /> .md
+                            <Download size={12} /> Export .md
                           </button>
                         </div>
                       )}
                     </div>
-                    <div className="msg-content">
+                    <div className="brief-body markdown-prose">
                       {msg.role === "assistant" ? (
                         <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
                       ) : (
@@ -428,65 +626,82 @@ export default function App() {
             )}
 
             {isStreaming && (
-              <div className="live-indicator">
-                <Loader2 size={14} className="spin" />
+              <div className="stream-pill">
+                <Loader2 size={13} className="spin" />
                 <span>{liveStatus || "Investigating..."}</span>
               </div>
             )}
             <div ref={chatEndRef} />
           </div>
 
-          <form
-            className="composer"
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSend();
-            }}
-          >
-            <textarea
-              rows={2}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSend();
-                }
+          {/* Floating Obsidian Composer */}
+          <div className="composer-wrap">
+            <form
+              className="composer-box"
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSend();
               }}
-              placeholder={
-                projectStatus
-                  ? `Describe an incident in ${activeProject}... (Enter to send, Shift+Enter for newline)`
-                  : "Waiting for MCP servers to connect..."
-              }
-              disabled={isStreaming || bootingProject || !projectStatus}
-            />
-            {isStreaming ? (
-              <button type="button" className="send-btn stop" onClick={handleStop}>
-                <Square size={15} /> Stop
-              </button>
-            ) : (
-              <button
-                type="submit"
-                className="send-btn"
-                disabled={!prompt.trim() || bootingProject || !projectStatus}
-              >
-                <Send size={15} /> Investigate
-              </button>
-            )}
-          </form>
+            >
+              <textarea
+                rows={1}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSend();
+                  }
+                }}
+                placeholder={
+                  projectStatus
+                    ? `Ask the investigator about ${activeProject}... (Enter to run, Shift+Enter for newline)`
+                    : "Waiting for MCP servers to initialize..."
+                }
+                disabled={isStreaming || bootingProject || !projectStatus}
+              />
+              {isStreaming ? (
+                <button type="button" className="run-btn stop" onClick={handleStop}>
+                  <Square size={13} /> Stop
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="run-btn"
+                  disabled={!prompt.trim() || bootingProject || !projectStatus}
+                >
+                  <Send size={13} /> Run
+                </button>
+              )}
+            </form>
+          </div>
         </section>
 
-        <TracePanel
-          traces={traces}
-          reports={reports}
-          selectedReport={selectedReport}
-          reportContent={reportContent}
-          loadingReports={loadingReports}
-          onRefreshReports={loadReports}
-          onSelectReport={handleSelectReport}
-          onDownloadReport={handleDownloadReport}
-        />
-      </main>
+        {/* Right Live Telemetry Drawer */}
+        <TracePanel traces={traces} isStreaming={isStreaming} />
+      </div>
+
+      {/* Rendered Markdown Report Modal */}
+      <ReportModal
+        filename={modalReport.filename}
+        content={modalReport.content}
+        onClose={() => setModalReport({ filename: "", content: "" })}
+        onDownload={handleDownloadReport}
+      />
+
+      {/* Ctrl+K Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        projects={projects}
+        activeProject={activeProject}
+        scenarios={scenarios}
+        reports={reports}
+        onSelectProject={handleProjectChange}
+        onRunScenario={(p) => handleSend(p)}
+        onResetSession={handleResetChat}
+        onOpenReport={handleOpenReport}
+      />
     </div>
   );
 }
