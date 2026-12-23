@@ -12,6 +12,7 @@ export default function CommandPalette({
   onRunScenario,
   onResetSession,
   onOpenReport,
+  onOpenConnect,
 }) {
   const [query, setQuery] = useState("");
   const inputRef = useRef(null);
@@ -28,6 +29,18 @@ export default function CommandPalette({
   const q = query.trim().toLowerCase();
 
   const actions = [
+    (onOpenConnect
+      ? [
+          {
+            id: "connect-project",
+            group: "Projects",
+            label: "Connect a new project...",
+            hint: "GitHub · Logs · DB",
+            icon: Plus,
+            run: onOpenConnect,
+          },
+        ]
+      : []),
     ...projects.map((p) => ({
       id: `proj-${p.name}`,
       group: "Switch Project",

@@ -23,6 +23,24 @@ export function fetchProjectStatus(projectName) {
   return requestJson(`/api/projects/${encodeURIComponent(projectName)}/status`);
 }
 
+export function fetchEnvKeyNames() {
+  return requestJson("/api/env-keys");
+}
+
+export function createProject(payload) {
+  return requestJson("/api/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteProject(projectName) {
+  return requestJson(`/api/projects/${encodeURIComponent(projectName)}`, {
+    method: "DELETE",
+  });
+}
+
 export function fetchReports() {
   return requestJson("/api/reports");
 }

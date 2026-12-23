@@ -19,6 +19,15 @@
       "log_api_key_env": "RENDER_API_KEY",
       "db_type": "postgres",
       "db_url_env": "PROD_API_DATABASE_URL"
+    },
+    "sandbox-test": {
+      "description": "SheelShende/MedLens (file + sqlite)",
+      "github_repo": "SheelShende/MedLens",
+      "github_token_env": "GITHUB_TOKEN",
+      "log_provider": "file",
+      "log_target": "data/prod.log",
+      "db_type": "sqlite",
+      "db_target": "data/sample.db"
     }
   }
 }

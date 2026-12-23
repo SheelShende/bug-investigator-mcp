@@ -22,13 +22,17 @@ import {
   Database,
   ArrowRight,
   Layers,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import McpTopology from "./components/McpTopology";
 import TracePanel from "./components/TracePanel";
 import ReportModal from "./components/ReportModal";
 import CommandPalette from "./components/CommandPalette";
+import ConnectProjectModal from "./components/ConnectProjectModal";
 import {
   clearSession,
+  deleteProject,
   fetchProjectStatus,
   fetchProjects,
   fetchReportContent,
@@ -122,6 +126,8 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [mutationsAllowed, setMutationsAllowed] = useState(true);
 
   const [sessionId, setSessionId] = useState("");
   const [messages, setMessages] = useState([]);
@@ -215,6 +221,44 @@ export default function App() {
     setActiveTool("");
     await hydrateProject(newProject);
   };
+
+  const refreshProjectsList = useCallback(async () => {
+  const data = await fetchProjects();
+  setProjects(data.projects || []);
+  setMutationsAllowed(data.mutations_allowed !== false);
+  return data;
+}, []);
+
+const handleProjectCreated = async (newProjectName) => {
+  await refreshProjectsList();
+  setActiveProject(newProjectName);
+  setSessionId("");
+  setMessages([]);
+  setTraces([]);
+  setLiveStatus("");
+  await hydrateProject(newProjectName);
+};
+
+const handleDeleteProject = async (e, projectName) => {
+  e.stopPropagation();
+  if (isStreaming || projects.length <= 1) return;
+  if (!window.confirm(`Remove project '${projectName}' from projects.json?`)) return;
+
+  try {
+    const res = await deleteProject(projectName);
+    await refreshProjectsList();
+    if (activeProject === projectName) {
+      const nextProj = res.default_project;
+      setActiveProject(nextProj);
+      setSessionId("");
+      setMessages([]);
+      setTraces([]);
+      await hydrateProject(nextProj);
+    }
+  } catch (err) {
+    setBootError(err.message || "Failed to delete project.");
+  }
+};
 
   const handleResetChat = async () => {
     if (isStreaming) return;
@@ -430,34 +474,60 @@ export default function App() {
         {sidebarOpen && (
           <aside className="left-rail">
             <div className="rail-section">
-              <div className="rail-heading">
-                <Layers size={12} />
-                <span>Projects</span>
-              </div>
-              <div className="project-list">
-                {projects.map((p) => {
-                  const isCurrent = p.name === activeProject;
-                  return (
-                    <button
-                      key={p.name}
-                      type="button"
-                      className={`project-card ${isCurrent ? "active" : ""}`}
-                      onClick={() => handleProjectChange(p.name)}
-                      disabled={isStreaming}
-                    >
-                      <div className="project-card-top">
-                        <span className={`proj-dot ${isCurrent && projectStatus ? "live" : ""}`} />
-                        <span className="project-name">{p.name}</span>
-                        {p.is_default && <span className="mini-badge">default</span>}
-                      </div>
-                      <span className="project-stack">
-                        {p.log_provider} · {p.db_type}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+  <div className="rail-heading-row">
+    <div className="rail-heading">
+      <Layers size={12} />
+      <span>Projects</span>
+    </div>
+    {mutationsAllowed && (
+      <button
+        type="button"
+        className="icon-btn sm"
+        onClick={() => setConnectOpen(true)}
+        disabled={isStreaming}
+        title="Connect a new project"
+      >
+        <Plus size={12} />
+      </button>
+    )}
+  </div>
+  <div className="project-list">
+    {projects.map((p) => {
+      const isCurrent = p.name === activeProject;
+      return (
+        <div
+          key={p.name}
+          className={`project-card ${isCurrent ? "active" : ""}`}
+          onClick={() => handleProjectChange(p.name)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") handleProjectChange(p.name);
+          }}
+        >
+          <div className="project-card-top">
+            <span className={`proj-dot ${isCurrent && projectStatus ? "live" : ""}`} />
+            <span className="project-name">{p.name}</span>
+            {p.is_default && <span className="mini-badge">default</span>}
+            {mutationsAllowed && projects.length > 1 && (
+              <button
+                type="button"
+                className="proj-del-btn"
+                onClick={(e) => handleDeleteProject(e, p.name)}
+                title={`Remove ${p.name}`}
+              >
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
+          <span className="project-stack">
+            {p.log_provider} · {p.db_type}
+          </span>
+        </div>
+      );
+    })}
+  </div>
+</div>
 
             {projectStatus && (
               <div className="rail-section">
@@ -689,6 +759,12 @@ export default function App() {
         onDownload={handleDownloadReport}
       />
 
+      <ConnectProjectModal
+  open={connectOpen}
+  onClose={() => setConnectOpen(false)}
+  onCreated={handleProjectCreated}
+/>
+
       {/* Ctrl+K Command Palette */}
       <CommandPalette
         open={paletteOpen}
@@ -701,6 +777,7 @@ export default function App() {
         onRunScenario={(p) => handleSend(p)}
         onResetSession={handleResetChat}
         onOpenReport={handleOpenReport}
+        onOpenConnect={mutationsAllowed ? () => setConnectOpen(true) : null}
       />
     </div>
   );
