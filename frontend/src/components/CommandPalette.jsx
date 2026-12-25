@@ -1,13 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { Search, Layers, Zap, RotateCcw, FileText, ArrowRight } from "lucide-react";
+import {
+  Search,
+  Layers,
+  Zap,
+  RotateCcw,
+  FileText,
+  ArrowRight,
+  Plus,
+} from "lucide-react";
 
 export default function CommandPalette({
   open,
   onClose,
-  projects,
-  activeProject,
-  scenarios,
-  reports,
+  projects = [],
+  activeProject = "",
+  scenarios = [],
+  reports = [],
   onSelectProject,
   onRunScenario,
   onResetSession,
@@ -29,7 +37,7 @@ export default function CommandPalette({
   const q = query.trim().toLowerCase();
 
   const actions = [
-    (onOpenConnect
+    ...(onOpenConnect
       ? [
           {
             id: "connect-project",
@@ -44,8 +52,8 @@ export default function CommandPalette({
     ...projects.map((p) => ({
       id: `proj-${p.name}`,
       group: "Switch Project",
-      label: `${p.name} (${p.log_provider} · ${p.db_type})`,
-      hint: p.name === activeProject ? "Active" : p.github_repo,
+      label: `${p.name} (${p.log_provider || "logs"} · ${p.db_type || "db"})`,
+      hint: p.name === activeProject ? "Active" : p.github_repo || "",
       icon: Layers,
       run: () => onSelectProject(p.name),
     })),
@@ -53,7 +61,7 @@ export default function CommandPalette({
       id: `scen-${s.id}`,
       group: "Run Incident Scenario",
       label: s.title,
-      hint: s.severity,
+      hint: s.severity || "",
       icon: Zap,
       run: () => onRunScenario(s.prompt),
     })),
@@ -69,16 +77,19 @@ export default function CommandPalette({
       id: `rep-${r.filename}`,
       group: "Saved Reports",
       label: r.filename,
-      hint: `${(r.size_bytes / 1024).toFixed(1)} KB`,
+      hint:
+        typeof r.size_bytes === "number"
+          ? `${(r.size_bytes / 1024).toFixed(1)} KB`
+          : "",
       icon: FileText,
       run: () => onOpenReport(r.filename),
     })),
   ].filter(
     (item) =>
       !q ||
-      item.label.toLowerCase().includes(q) ||
-      item.group.toLowerCase().includes(q) ||
-      item.hint.toLowerCase().includes(q)
+      (item.label || "").toLowerCase().includes(q) ||
+      (item.group || "").toLowerCase().includes(q) ||
+      (item.hint || "").toLowerCase().includes(q)
   );
 
   return (
@@ -112,7 +123,7 @@ export default function CommandPalette({
                   }}
                 >
                   <div className="palette-item-left">
-                    <Icon size={14} />
+                    {Icon && <Icon size={14} />}
                     <div>
                       <span className="palette-label">{item.label}</span>
                       <span className="palette-group">{item.group}</span>

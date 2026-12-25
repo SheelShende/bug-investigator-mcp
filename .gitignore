@@ -1,4 +1,29 @@
+# Secrets & local env
 .env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Python
 venv/
+.venv/
 __pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+
+# Runtime artifacts (regenerated on deploy / per run)
+reports/*.md
 data/*.db
+data/*.sqlite
+data/*.sqlite3
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

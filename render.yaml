@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: bug-investigator-mcp
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && mkdir -p data reports && (test -f data/sample.db || python seed_db.py)
+    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.10
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: ALLOWED_WEB_PROJECTS
+        value: demo-shop
+      - key: DB_REDACT_MODE
+        value: full
+      - key: CORS_ORIGINS
+        sync: false
