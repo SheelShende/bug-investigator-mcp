@@ -127,7 +127,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
-  const [mutationsAllowed, setMutationsAllowed] = useState(true);
+  const [mutationsAllowed, setMutationsAllowed] = useState(false);
 
   const [sessionId, setSessionId] = useState("");
   const [messages, setMessages] = useState([]);
@@ -224,8 +224,9 @@ export default function App() {
 
   const refreshProjectsList = useCallback(async () => {
   const data = await fetchProjects();
-  setProjects(data.projects || []);
-  setMutationsAllowed(data.mutations_allowed !== false);
+const list = data.projects || [];
+setProjects(list);
+setMutationsAllowed(data.mutations_allowed === true);
   return data;
 }, []);
 
