@@ -16,10 +16,13 @@ MAX_CHARS = 5000
 TIMESTAMP_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\b")
 
 SECRET_PATTERNS = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"\b(eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,})\b"), "[REDACTED_JWT]"),
     (re.compile(r"\b(AIza[0-9A-Za-z\-_]{20,})\b"), "[REDACTED_GOOGLE_KEY]"),
     (re.compile(r"\b(github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9]+)\b"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"\b(rnd_[A-Za-z0-9]+)\b"), "[REDACTED_RENDER_KEY]"),
+    (re.compile(r"\b(sk-[A-Za-z0-9_\-]{20,})\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"(://[^:\s/]+:)([^@\s/]+)(@)"), r"\1[REDACTED]\3"),
 ]
 
