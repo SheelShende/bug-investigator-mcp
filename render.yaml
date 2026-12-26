@@ -19,3 +19,9 @@ services:
         value: full
       - key: CORS_ORIGINS
         sync: false
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_MAX_REQUESTS
+        value: "5"
+      - key: RATE_LIMIT_WINDOW_SECONDS
+        value: "300"

@@ -3,6 +3,11 @@ import json
 import os
 import re
 import uuid
+import ipaddress
+import math
+import time
+from collections import OrderedDict, deque
+from fastapi import FastAPI, HTTPException, Request
 from contextlib import asynccontextmanager
 from pathlib import Path
 from dotenv import dotenv_values, set_key
@@ -23,6 +28,101 @@ from agent import (
 ENV_FILE = ROOT_DIR / ".env"
 PROJECT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")
 ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def _parse_valid_ip(raw: str) -> str | None:
+    candidate = raw.strip()
+    if not candidate or len(candidate) > 64:
+        return None
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def _get_client_ip(request: Request) -> str:
+    trust_proxy = _env_bool("TRUST_PROXY_HEADERS", False) or _env_bool("RENDER", False)
+    if trust_proxy:
+        for header in ("true-client-ip", "cf-connecting-ip"):
+            parsed = _parse_valid_ip(request.headers.get(header, ""))
+            if parsed:
+                return parsed
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            parsed = _parse_valid_ip(forwarded.split(",", 1)[0])
+            if parsed:
+                return parsed
+    return request.client.host if request.client and request.client.host else "unknown"
+
+
+class SlidingWindowRateLimiter:
+    """Bounded in-memory sliding-window rate limiter keyed by client IP."""
+
+    def __init__(self, max_keys: int = 2000) -> None:
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+        self._max_keys = max_keys
+        self._clock = time.monotonic
+
+    def reset(self) -> None:
+        self._buckets.clear()
+
+    def _sweep_expired(self, now: float, window: int) -> None:
+        cutoff = now - window
+        for key, bucket in list(self._buckets.items()):
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if not bucket:
+                del self._buckets[key]
+
+    def check(self, key: str) -> tuple[bool, int, int, int]:
+        """Returns (allowed, retry_after_sec, remaining, limit)."""
+        limit = _env_int("RATE_LIMIT_MAX_REQUESTS", 5)
+        window = _env_int("RATE_LIMIT_WINDOW_SECONDS", 300)
+        if not _env_bool("RATE_LIMIT_ENABLED", True):
+            return True, 0, limit, limit
+
+        now = self._clock()
+        cutoff = now - window
+
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            if len(self._buckets) >= self._max_keys:
+                self._sweep_expired(now, window)
+            while len(self._buckets) >= self._max_keys:
+                self._buckets.popitem(last=False)
+            bucket = deque()
+            self._buckets[key] = bucket
+        else:
+            self._buckets.move_to_end(key)
+
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+        if len(bucket) >= limit:
+            retry_after = max(1, math.ceil(window - (now - bucket[0])))
+            return False, retry_after, 0, limit
+
+        bucket.append(now)
+        return True, 0, max(0, limit - len(bucket)), limit
+
+
+investigate_limiter = SlidingWindowRateLimiter()
 
 
 def _allowed_projects() -> set[str] | None:
@@ -124,6 +224,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
 )
 
 
@@ -325,7 +426,23 @@ async def project_status(project_name: str):
 
 
 @app.post("/api/investigate")
-async def investigate(req: InvestigateRequest):
+async def investigate(req: InvestigateRequest, request: Request):
+    client_ip = _get_client_ip(request)
+    allowed, retry_after, remaining, limit = investigate_limiter.check(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Rate limit exceeded. Please wait {retry_after}s "
+                "before running another investigation."
+            ),
+            headers={
+                "Retry-After": str(retry_after),
+                "X-RateLimit-Limit": str(limit),
+                "X-RateLimit-Remaining": "0",
+            },
+        )
+
     try:
         session = await pool.get(req.project)
     except ValueError as e:
@@ -361,6 +478,8 @@ async def investigate(req: InvestigateRequest):
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
+            "X-RateLimit-Limit": str(limit),
+            "X-RateLimit-Remaining": str(remaining),
         },
     )
 

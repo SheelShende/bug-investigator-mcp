@@ -55,6 +55,7 @@ def isolated_api(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "REPORTS_DIR", reports_dir)
     monkeypatch.setattr(api, "ENV_FILE", env_file)
 
+    api.investigate_limiter.reset()
     return TestClient(api.app)
 
 
@@ -193,3 +194,74 @@ def test_reports_blocks_path_traversal(isolated_api):
         resp = isolated_api.get(f"/api/reports/{attempt}")
         assert resp.status_code == 404
         assert "gemini_super_secret" not in resp.text
+class _FakeInvestigatorSession:
+    project_name = "demo-shop"
+
+    async def investigate(self, _prompt, _history):
+        yield {"type": "status", "message": "stubbed"}
+
+
+def test_rate_limiter_blocks_and_recovers_after_window(isolated_api, monkeypatch):
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("RATE_LIMIT_MAX_REQUESTS", "2")
+    monkeypatch.setenv("RATE_LIMIT_WINDOW_SECONDS", "60")
+
+    now = {"t": 1000.0}
+    monkeypatch.setattr(api.investigate_limiter, "_clock", lambda: now["t"])
+
+    async def _fake_get(_project):
+        return _FakeInvestigatorSession()
+
+    monkeypatch.setattr(api.pool, "get", _fake_get)
+
+    payload = {"prompt": "Check checkout errors", "project": "demo-shop"}
+
+    r1 = isolated_api.post("/api/investigate", json=payload)
+    assert r1.status_code == 200
+    assert r1.headers["x-ratelimit-limit"] == "2"
+    assert r1.headers["x-ratelimit-remaining"] == "1"
+
+    r2 = isolated_api.post("/api/investigate", json=payload)
+    assert r2.status_code == 200
+    assert r2.headers["x-ratelimit-remaining"] == "0"
+
+    # Spoofed X-Forwarded-For must be ignored when proxy trust is off
+    r3 = isolated_api.post(
+        "/api/investigate",
+        json=payload,
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    )
+    assert r3.status_code == 429
+    assert r3.headers["retry-after"] == "60"
+    assert "Rate limit exceeded" in r3.json()["detail"]
+
+    # Window slides forward and allows requests again
+    now["t"] += 61.0
+    r4 = isolated_api.post("/api/investigate", json=payload)
+    assert r4.status_code == 200
+
+
+def test_rate_limiter_isolates_clients_behind_render_proxy(isolated_api, monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("RATE_LIMIT_MAX_REQUESTS", "1")
+    monkeypatch.setenv("RATE_LIMIT_WINDOW_SECONDS", "60")
+
+    async def _fake_get(_project):
+        return _FakeInvestigatorSession()
+
+    monkeypatch.setattr(api.pool, "get", _fake_get)
+
+    payload = {"prompt": "Check errors", "project": "demo-shop"}
+
+    a1 = isolated_api.post("/api/investigate", json=payload, headers={"True-Client-IP": "198.51.100.10"})
+    a2 = isolated_api.post("/api/investigate", json=payload, headers={"True-Client-IP": "198.51.100.10"})
+    b1 = isolated_api.post("/api/investigate", json=payload, headers={"True-Client-IP": "198.51.100.20"})
+
+    assert a1.status_code == 200
+    assert a2.status_code == 429
+    assert b1.status_code == 200
+
+
