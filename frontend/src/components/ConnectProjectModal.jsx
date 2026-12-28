@@ -11,28 +11,35 @@ import {
 } from "lucide-react";
 import { createProject, fetchEnvKeyNames } from "../lib/api";
 
-const INITIAL_FORM = {
-  name: "",
-  description: "",
-  githubRepo: "",
-  githubTokenMode: "existing", // "existing" | "new"
-  githubTokenEnv: "GITHUB_TOKEN",
-  githubTokenValue: "",
-  logProvider: "render", // "file" | "render"
-  logTarget: "",
-  logKeyMode: "existing",
-  logApiKeyEnv: "RENDER_API_KEY",
-  logApiKeyValue: "",
-  dbType: "postgres", // "sqlite" | "postgres" | "mysql"
-  dbTarget: "data/sample.db",
-  dbUrlMode: "new",
-  dbUrlEnv: "",
-  dbUrlValue: "",
-  setAsDefault: false,
-};
+function buildInitialForm(cloudVaultMode) {
+  return {
+    name: "",
+    description: "",
+    githubRepo: "",
+    githubTokenMode: cloudVaultMode ? "new" : "existing", // "existing" | "new"
+    githubTokenEnv: "GITHUB_TOKEN",
+    githubTokenValue: "",
+    logProvider: "render", // "file" | "render"
+    logTarget: "",
+    logKeyMode: cloudVaultMode ? "new" : "existing",
+    logApiKeyEnv: "RENDER_API_KEY",
+    logApiKeyValue: "",
+    dbType: "postgres", // "sqlite" | "postgres" | "mysql"
+    dbTarget: "data/sample.db",
+    dbUrlMode: "new",
+    dbUrlEnv: "",
+    dbUrlValue: "",
+    setAsDefault: false,
+  };
+}
 
-export default function ConnectProjectModal({ open, onClose, onCreated }) {
-  const [form, setForm] = useState(INITIAL_FORM);
+export default function ConnectProjectModal({
+  open,
+  onClose,
+  onCreated,
+  cloudVaultMode = false,
+}) {
+  const [form, setForm] = useState(() => buildInitialForm(cloudVaultMode));
   const [envKeys, setEnvKeys] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -40,7 +47,12 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
   useEffect(() => {
     if (!open) return;
     setError("");
-    setForm(INITIAL_FORM);
+    setForm(buildInitialForm(cloudVaultMode));
+
+    if (cloudVaultMode) {
+      setEnvKeys([]);
+      return;
+    }
 
     fetchEnvKeyNames()
       .then((data) => {
@@ -52,13 +64,16 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
           githubTokenMode: keys.length ? "existing" : "new",
           logApiKeyEnv: keys.includes("RENDER_API_KEY") ? "RENDER_API_KEY" : keys[0] || "",
           logKeyMode: keys.includes("RENDER_API_KEY") ? "existing" : "new",
-          dbUrlEnv: keys.find((k) => k.includes("DATABASE_URL") || k.includes("DB_URL")) || keys[0] || "",
+          dbUrlEnv:
+            keys.find((k) => k.includes("DATABASE_URL") || k.includes("DB_URL")) ||
+            keys[0] ||
+            "",
         }));
       })
       .catch(() => {
         setEnvKeys([]);
       });
-  }, [open]);
+  }, [open, cloudVaultMode]);
 
   if (!open) return null;
 
@@ -67,7 +82,9 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
   };
 
   const handleNameChange = (raw) => {
-    const slug = raw.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+    // Cloud vault slugs disallow underscores; local projects allow hyphens and underscores
+    const pattern = cloudVaultMode ? /[^a-z0-9-]/g : /[^a-z0-9_-]/g;
+    const slug = raw.toLowerCase().replace(pattern, "-");
     update("name", slug);
   };
 
@@ -80,23 +97,32 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
       name: form.name.trim(),
       description: form.description.trim(),
       github_repo: form.githubRepo.trim(),
-      github_token_env: form.githubTokenMode === "existing" ? form.githubTokenEnv : null,
-      github_token_value: form.githubTokenMode === "new" ? form.githubTokenValue.trim() : null,
-      log_provider: form.logProvider,
+      github_token_env:
+        !cloudVaultMode && form.githubTokenMode === "existing" ? form.githubTokenEnv : null,
+      github_token_value:
+        cloudVaultMode || form.githubTokenMode === "new" ? form.githubTokenValue.trim() : null,
+      log_provider: cloudVaultMode ? "render" : form.logProvider,
       log_target: form.logTarget.trim(),
       log_api_key_env:
-        form.logProvider === "render" && form.logKeyMode === "existing" ? form.logApiKeyEnv : null,
+        !cloudVaultMode && form.logProvider === "render" && form.logKeyMode === "existing"
+          ? form.logApiKeyEnv
+          : null,
       log_api_key_value:
-        form.logProvider === "render" && form.logKeyMode === "new"
+        (cloudVaultMode || form.logProvider === "render") &&
+        (cloudVaultMode || form.logKeyMode === "new")
           ? form.logApiKeyValue.trim()
           : null,
       db_type: form.dbType,
-      db_target: form.dbType === "sqlite" ? form.dbTarget.trim() : null,
+      db_target: !cloudVaultMode && form.dbType === "sqlite" ? form.dbTarget.trim() : null,
       db_url_env:
-        form.dbType !== "sqlite" && form.dbUrlMode === "existing" ? form.dbUrlEnv : null,
+        !cloudVaultMode && form.dbType !== "sqlite" && form.dbUrlMode === "existing"
+          ? form.dbUrlEnv
+          : null,
       db_url_value:
-        form.dbType !== "sqlite" && form.dbUrlMode === "new" ? form.dbUrlValue.trim() : null,
-      set_as_default: form.setAsDefault,
+        form.dbType !== "sqlite" && (cloudVaultMode || form.dbUrlMode === "new")
+          ? form.dbUrlValue.trim()
+          : null,
+      set_as_default: cloudVaultMode ? false : form.setAsDefault,
     };
 
     try {
@@ -110,6 +136,8 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
     }
   };
 
+  const dbOptions = cloudVaultMode ? ["postgres", "mysql"] : ["postgres", "sqlite", "mysql"];
+
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="modal-card connect-modal" onClick={(e) => e.stopPropagation()}>
@@ -117,7 +145,11 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
           <div className="modal-title">
             <Plus size={15} />
             <strong>Connect Project</strong>
-            <span className="modal-sub">Registers in projects.json · writes secrets to .env</span>
+            <span className="modal-sub">
+              {cloudVaultMode
+                ? "Encrypted in your account vault · isolated read-only MCP"
+                : "Registers in projects.json · writes secrets to .env"}
+            </span>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             <X size={15} />
@@ -139,6 +171,7 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
               <input
                 type="text"
                 required
+                maxLength={40}
                 value={form.name}
                 onChange={(e) => handleNameChange(e.target.value)}
                 placeholder="e.g. billing-api"
@@ -148,6 +181,7 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
               <span>Description</span>
               <input
                 type="text"
+                maxLength={200}
                 value={form.description}
                 onChange={(e) => update("description", e.target.value)}
                 placeholder="e.g. FastAPI + Supabase production backend"
@@ -175,26 +209,28 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
 
               <div className="field">
                 <div className="field-label-row">
-                  <span>Read-Only PAT</span>
-                  <div className="seg-mini">
-                    <button
-                      type="button"
-                      className={form.githubTokenMode === "existing" ? "active" : ""}
-                      onClick={() => update("githubTokenMode", "existing")}
-                      disabled={envKeys.length === 0}
-                    >
-                      Existing .env
-                    </button>
-                    <button
-                      type="button"
-                      className={form.githubTokenMode === "new" ? "active" : ""}
-                      onClick={() => update("githubTokenMode", "new")}
-                    >
-                      New token
-                    </button>
-                  </div>
+                  <span>Read-Only PAT{cloudVaultMode ? " *" : ""}</span>
+                  {!cloudVaultMode && (
+                    <div className="seg-mini">
+                      <button
+                        type="button"
+                        className={form.githubTokenMode === "existing" ? "active" : ""}
+                        onClick={() => update("githubTokenMode", "existing")}
+                        disabled={envKeys.length === 0}
+                      >
+                        Existing .env
+                      </button>
+                      <button
+                        type="button"
+                        className={form.githubTokenMode === "new" ? "active" : ""}
+                        onClick={() => update("githubTokenMode", "new")}
+                      >
+                        New token
+                      </button>
+                    </div>
+                  )}
                 </div>
-                {form.githubTokenMode === "existing" ? (
+                {!cloudVaultMode && form.githubTokenMode === "existing" ? (
                   <select
                     value={form.githubTokenEnv}
                     onChange={(e) => update("githubTokenEnv", e.target.value)}
@@ -214,6 +250,11 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
                     placeholder="github_pat_..."
                   />
                 )}
+                {cloudVaultMode && (
+                  <span className="field-hint">
+                    Use a read-only Fine-Grained PAT scoped only to this repository.
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -223,33 +264,35 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
             <div className="form-section-head srv-logs">
               <Terminal size={13} />
               <span>Logs MCP Server</span>
-              <div className="seg-group">
-                <button
-                  type="button"
-                  className={form.logProvider === "render" ? "active" : ""}
-                  onClick={() => {
-                    update("logProvider", "render");
-                    if (form.logTarget === "data/prod.log") update("logTarget", "");
-                  }}
-                >
-                  Render API
-                </button>
-                <button
-                  type="button"
-                  className={form.logProvider === "file" ? "active" : ""}
-                  onClick={() => {
-                    update("logProvider", "file");
-                    if (!form.logTarget || form.logTarget.startsWith("srv-")) {
-                      update("logTarget", "data/prod.log");
-                    }
-                  }}
-                >
-                  Local File
-                </button>
-              </div>
+              {!cloudVaultMode && (
+                <div className="seg-group">
+                  <button
+                    type="button"
+                    className={form.logProvider === "render" ? "active" : ""}
+                    onClick={() => {
+                      update("logProvider", "render");
+                      if (form.logTarget === "data/prod.log") update("logTarget", "");
+                    }}
+                  >
+                    Render API
+                  </button>
+                  <button
+                    type="button"
+                    className={form.logProvider === "file" ? "active" : ""}
+                    onClick={() => {
+                      update("logProvider", "file");
+                      if (!form.logTarget || form.logTarget.startsWith("srv-")) {
+                        update("logTarget", "data/prod.log");
+                      }
+                    }}
+                  >
+                    Local File
+                  </button>
+                </div>
+              )}
             </div>
 
-            {form.logProvider === "file" ? (
+            {!cloudVaultMode && form.logProvider === "file" ? (
               <label className="field">
                 <span>Log File Path *</span>
                 <input
@@ -275,26 +318,28 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
 
                 <div className="field">
                   <div className="field-label-row">
-                    <span>Render API Key</span>
-                    <div className="seg-mini">
-                      <button
-                        type="button"
-                        className={form.logKeyMode === "existing" ? "active" : ""}
-                        onClick={() => update("logKeyMode", "existing")}
-                        disabled={envKeys.length === 0}
-                      >
-                        Existing .env
-                      </button>
-                      <button
-                        type="button"
-                        className={form.logKeyMode === "new" ? "active" : ""}
-                        onClick={() => update("logKeyMode", "new")}
-                      >
-                        New key
-                      </button>
-                    </div>
+                    <span>Render API Key{cloudVaultMode ? " *" : ""}</span>
+                    {!cloudVaultMode && (
+                      <div className="seg-mini">
+                        <button
+                          type="button"
+                          className={form.logKeyMode === "existing" ? "active" : ""}
+                          onClick={() => update("logKeyMode", "existing")}
+                          disabled={envKeys.length === 0}
+                        >
+                          Existing .env
+                        </button>
+                        <button
+                          type="button"
+                          className={form.logKeyMode === "new" ? "active" : ""}
+                          onClick={() => update("logKeyMode", "new")}
+                        >
+                          New key
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {form.logKeyMode === "existing" ? (
+                  {!cloudVaultMode && form.logKeyMode === "existing" ? (
                     <select
                       value={form.logApiKeyEnv}
                       onChange={(e) => update("logApiKeyEnv", e.target.value)}
@@ -325,7 +370,7 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
               <Database size={13} />
               <span>Database MCP Server</span>
               <div className="seg-group">
-                {["postgres", "sqlite", "mysql"].map((t) => (
+                {dbOptions.map((t) => (
                   <button
                     key={t}
                     type="button"
@@ -338,7 +383,7 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
               </div>
             </div>
 
-            {form.dbType === "sqlite" ? (
+            {!cloudVaultMode && form.dbType === "sqlite" ? (
               <label className="field">
                 <span>SQLite File Path *</span>
                 <input
@@ -353,25 +398,27 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
               <div className="field">
                 <div className="field-label-row">
                   <span>Read-Only Connection URI *</span>
-                  <div className="seg-mini">
-                    <button
-                      type="button"
-                      className={form.dbUrlMode === "new" ? "active" : ""}
-                      onClick={() => update("dbUrlMode", "new")}
-                    >
-                      Paste URI
-                    </button>
-                    <button
-                      type="button"
-                      className={form.dbUrlMode === "existing" ? "active" : ""}
-                      onClick={() => update("dbUrlMode", "existing")}
-                      disabled={envKeys.length === 0}
-                    >
-                      Existing .env
-                    </button>
-                  </div>
+                  {!cloudVaultMode && (
+                    <div className="seg-mini">
+                      <button
+                        type="button"
+                        className={form.dbUrlMode === "new" ? "active" : ""}
+                        onClick={() => update("dbUrlMode", "new")}
+                      >
+                        Paste URI
+                      </button>
+                      <button
+                        type="button"
+                        className={form.dbUrlMode === "existing" ? "active" : ""}
+                        onClick={() => update("dbUrlMode", "existing")}
+                        disabled={envKeys.length === 0}
+                      >
+                        Existing .env
+                      </button>
+                    </div>
+                  )}
                 </div>
-                {form.dbUrlMode === "existing" ? (
+                {!cloudVaultMode && form.dbUrlMode === "existing" ? (
                   <select
                     value={form.dbUrlEnv}
                     onChange={(e) => update("dbUrlEnv", e.target.value)}
@@ -391,13 +438,20 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
                     placeholder={
                       form.dbType === "postgres"
                         ? "postgresql://user:pass@host:5432/db?sslmode=require"
-                        : "mysql://user:pass@127.0.0.1:3306/db"
+                        : "mysql://user:pass@host:3306/db"
                     }
                   />
                 )}
-                {form.dbType === "postgres" && form.dbUrlMode === "new" && (
+                {form.dbType === "postgres" && (cloudVaultMode || form.dbUrlMode === "new") && (
                   <span className="field-hint">
-                    For Supabase, use the Session Pooler URI on port 5432 with ?sslmode=require.
+                    {cloudVaultMode
+                      ? "Use a read-only SQL user. For Supabase, use the Session Pooler URI (port 5432, ?sslmode=require). Private/local IPs are blocked."
+                      : "For Supabase, use the Session Pooler URI on port 5432 with ?sslmode=require."}
+                  </span>
+                )}
+                {form.dbType === "mysql" && cloudVaultMode && (
+                  <span className="field-hint">
+                    Use a dedicated read-only SQL user on a publicly reachable host. Private/local IPs are blocked.
                   </span>
                 )}
               </div>
@@ -405,14 +459,18 @@ export default function ConnectProjectModal({ open, onClose, onCreated }) {
           </div>
 
           <div className="connect-footer">
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={form.setAsDefault}
-                onChange={(e) => update("setAsDefault", e.target.checked)}
-              />
-              <span>Set as default project</span>
-            </label>
+            {cloudVaultMode ? (
+              <span className="field-hint">Saved privately under your account.</span>
+            ) : (
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={form.setAsDefault}
+                  onChange={(e) => update("setAsDefault", e.target.checked)}
+                />
+                <span>Set as default project</span>
+              </label>
+            )}
 
             <div className="connect-footer-right">
               <span className="sec-note">

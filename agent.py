@@ -5,6 +5,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
 from pathlib import Path
+
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -26,6 +27,42 @@ SERVERS: dict[str, Path] = {
     "db": ROOT_DIR / "servers" / "db_server.py",
 }
 
+# Host secrets excluded from all child MCP subprocesses
+HOST_SECRET_ENV_KEYS = (
+    "GEMINI_API_KEY",
+    "VAULT_DATABASE_URL",
+    "VAULT_ENCRYPTION_KEYS",
+    "SUPABASE_URL",
+    "SUPABASE_PUBLISHABLE_KEY",
+)
+
+# Minimal OS environment forwarded to isolated cloud-vault subprocesses
+SAFE_BASE_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "PYTHONIOENCODING",
+    "PYTHONPATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMDRIVE",
+    "PROGRAMDATA",
+)
+
 
 def load_registry() -> dict:
     if not PROJECTS_FILE.exists():
@@ -42,16 +79,42 @@ def resolve_project(registry: dict, requested: str | None) -> tuple[str, dict]:
     return name, projects[name]
 
 
-def build_server_env(project_name: str, cfg: dict) -> dict[str, str]:
-    """Builds the subprocess environment by extending os.environ with active project config."""
-    env = os.environ.copy()
+def build_server_env(
+    project_name: str,
+    cfg: dict,
+    runtime_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Builds an isolated subprocess environment for one project's MCP servers."""
+    if runtime_env is not None:
+        # Start from a minimal OS allowlist so host secrets cannot leak into user projects
+        env = {k: os.environ[k] for k in SAFE_BASE_ENV_KEYS if k in os.environ}
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        env["ACTIVE_PROJECT"] = project_name
+        env["ACTIVE_GITHUB_REPO"] = str(cfg.get("github_repo", ""))
+        env["ACTIVE_LOG_PROVIDER"] = str(cfg.get("log_provider", "render"))
+        env["ACTIVE_LOG_TARGET"] = str(cfg.get("log_target", ""))
+        env["ACTIVE_DB_TYPE"] = str(cfg.get("db_type", "postgres"))
+        env["ACTIVE_DB_TARGET"] = ""
+        env.setdefault("DB_REDACT_MODE", os.getenv("DB_REDACT_MODE", "full"))
 
+        for key, value in runtime_env.items():
+            if value is not None and key not in HOST_SECRET_ENV_KEYS:
+                env[key] = str(value)
+        return env
+
+    env = os.environ.copy()
+    for secret_key in HOST_SECRET_ENV_KEYS:
+        env.pop(secret_key, None)
+
+    db_type = str(cfg.get("db_type", "sqlite"))
     env["ACTIVE_PROJECT"] = project_name
     env["ACTIVE_GITHUB_REPO"] = str(cfg.get("github_repo", ""))
     env["ACTIVE_LOG_PROVIDER"] = str(cfg.get("log_provider", "file"))
     env["ACTIVE_LOG_TARGET"] = str(cfg.get("log_target", "data/prod.log"))
-    env["ACTIVE_DB_TYPE"] = str(cfg.get("db_type", "sqlite"))
-    env["ACTIVE_DB_TARGET"] = str(cfg.get("db_target", "data/sample.db"))
+    env["ACTIVE_DB_TYPE"] = db_type
+    env["ACTIVE_DB_TARGET"] = (
+        str(cfg.get("db_target", "data/sample.db")) if db_type == "sqlite" else ""
+    )
 
     gh_token_var = cfg.get("github_token_env")
     if gh_token_var and os.getenv(gh_token_var):
@@ -82,14 +145,21 @@ def extract_tool_text(result) -> str:
 class InvestigatorSession:
     """Manages persistent MCP server subprocesses and runs streaming Gemini investigations."""
 
-    def __init__(self, project_name: str, cfg: dict, api_key: str | None = None):
+    def __init__(
+        self,
+        project_name: str,
+        cfg: dict,
+        api_key: str | None = None,
+        runtime_env: dict[str, str] | None = None,
+    ):
         self.project_name = project_name
         self.cfg = cfg
+        self._is_isolated = runtime_env is not None
         self.api_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY not found in .env")
 
-        self.server_env = build_server_env(project_name, cfg)
+        self.server_env = build_server_env(project_name, cfg, runtime_env=runtime_env)
         self.gemini = genai.Client(api_key=self.api_key)
 
         self.clients: dict[str, Client] = {}
@@ -106,7 +176,7 @@ class InvestigatorSession:
         self._query_lock = asyncio.Lock()
 
     async def _lifecycle_runner(self) -> None:
-        """Owns AsyncExitStack in one dedicated task so enter/exit always share a task scope."""
+        """Owns AsyncExitStack in one dedicated task so enter/exit share a task scope."""
         try:
             async with AsyncExitStack() as stack:
                 declarations: list[types.FunctionDeclaration] = []
@@ -128,6 +198,9 @@ class InvestigatorSession:
                     for tool in tool_list.tools:
                         if tool.name in self.tool_router:
                             continue
+                        # Prevent private cloud sessions from writing to the shared disk reports/ dir
+                        if self._is_isolated and tool.name == "export_markdown_report":
+                            continue
                         self.tool_router[tool.name] = (server_name, mcp_client)
                         names.append(tool.name)
                         declarations.append(
@@ -148,13 +221,20 @@ class InvestigatorSession:
                 except Exception as e:
                     self.schema_warning = str(e)
 
+                db_line = (
+                    "3. Production Database (db) — inspect table schemas and run strictly read-only SQL. "
+                    "(Server-side Markdown export is disabled for private cloud sessions; users can download via the UI 'Export .md' button.)\n\n"
+                    if self._is_isolated
+                    else "3. Production Database (db) — inspect table schemas, run strictly read-only SQL, and export Markdown reports.\n\n"
+                )
+
                 self.gemini_tools = [types.Tool(function_declarations=declarations)]
                 self.system_instruction = (
                     f"You are a Production Bug Investigator AI agent investigating project '{self.project_name}'.\n"
                     "You are connected to three live systems via MCP:\n"
                     "1. Production Logs (logs) — inspect error counts, tracebacks, and log searches.\n"
                     "2. GitHub Repository (github) — inspect recent commits, code diffs, and source files.\n"
-                    "3. Production Database (db) — inspect table schemas, run strictly read-only SQL, and export Markdown reports.\n\n"
+                    f"{db_line}"
                     "Investigation workflow:\n"
                     "- Always verify facts across tools before drawing conclusions—never guess.\n"
                     "- Correlate log tracebacks with recent GitHub commits/diffs and confirm against the live DB schema.\n"
@@ -285,7 +365,13 @@ class InvestigatorSession:
 
                     if not route:
                         server_name = "router"
-                        output_text = f"Error: Unknown tool '{call.name}'."
+                        if self._is_isolated and call.name == "export_markdown_report":
+                            output_text = (
+                                "Error: Server-side report export is disabled for private cloud "
+                                "sessions. Ask the user to click 'Export .md' on your reply instead."
+                            )
+                        else:
+                            output_text = f"Error: Unknown tool '{call.name}'."
                         yield {
                             "type": "tool_call",
                             "hop": hop,

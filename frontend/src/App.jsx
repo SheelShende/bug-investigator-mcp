@@ -24,12 +24,17 @@ import {
   Layers,
   Plus,
   Trash2,
+  LogIn,
+  LogOut,
+  Lock,
 } from "lucide-react";
 import McpTopology from "./components/McpTopology";
 import TracePanel from "./components/TracePanel";
 import ReportModal from "./components/ReportModal";
 import CommandPalette from "./components/CommandPalette";
 import ConnectProjectModal from "./components/ConnectProjectModal";
+import AuthModal from "./components/AuthModal";
+import { supabase } from "./lib/supabase";
 import {
   clearSession,
   deleteProject,
@@ -47,7 +52,8 @@ const INCIDENT_SCENARIOS = {
       severity: "P0 INCIDENT",
       sevClass: "sev-p0",
       title: "Checkout 500 Crash Triage",
-      summary: "Correlate prod.log exceptions with the breaking commit diff, verify the SQLite schema, and export a post-mortem.",
+      summary:
+        "Correlate prod.log exceptions with the breaking commit diff, verify the SQLite schema, and export a post-mortem.",
       servers: ["logs", "github", "db"],
       prompt:
         "Users are hitting 500 errors on checkout. Investigate the logs, find the offending commit, verify the DB schema, check which affected users exist in the database, and export a Markdown post-mortem named checkout_500_postmortem.",
@@ -57,7 +63,8 @@ const INCIDENT_SCENARIOS = {
       severity: "BLAST RADIUS",
       sevClass: "sev-warn",
       title: "Affected Customer Lookup",
-      summary: "Extract failing user IDs from error logs and run a read-only SQL join to identify impacted accounts.",
+      summary:
+        "Extract failing user IDs from error logs and run a read-only SQL join to identify impacted accounts.",
       servers: ["logs", "db"],
       prompt:
         "Summarize the log error counts and run a read-only query to list the names, emails, and plans of all users impacted by the recent errors.",
@@ -67,7 +74,8 @@ const INCIDENT_SCENARIOS = {
       severity: "SCHEMA DRIFT",
       sevClass: "sev-info",
       title: "Recent Commits vs. Live Schema",
-      summary: "Inspect the latest commits and cross-check every referenced column against the live database tables.",
+      summary:
+        "Inspect the latest commits and cross-check every referenced column against the live database tables.",
       servers: ["github", "db"],
       prompt:
         "Inspect the latest 3 commits and their diffs, then verify whether all columns referenced in the code exist in the current database schema.",
@@ -79,7 +87,8 @@ const INCIDENT_SCENARIOS = {
       severity: "LIVE AUDIT",
       sevClass: "sev-p0",
       title: "72h Production Incident Sweep",
-      summary: "Scan live cloud logs for errors or 5xx responses, cross-check recent commits, and verify Postgres tables.",
+      summary:
+        "Scan live cloud logs for errors or 5xx responses, cross-check recent commits, and verify Postgres tables.",
       servers: ["logs", "github", "db"],
       prompt:
         "Check the logs from the last 72 hours for any errors, exceptions, or warnings, inspect the latest 3 commits in the repository, and verify the live database tables and columns.",
@@ -118,16 +127,23 @@ function triggerDownload(filename, content) {
 }
 
 export default function App() {
+  const [authSession, setAuthSession] = useState(null);
+  const [authReady, setAuthReady] = useState(!supabase);
+  const [authOpen, setAuthOpen] = useState(false);
+
   const [projects, setProjects] = useState([]);
   const [activeProject, setActiveProject] = useState("");
   const [projectStatus, setProjectStatus] = useState(null);
   const [bootingProject, setBootingProject] = useState(false);
   const [bootError, setBootError] = useState("");
+  const [vaultError, setVaultError] = useState("");
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const [mutationsAllowed, setMutationsAllowed] = useState(false);
+  const [publicMode, setPublicMode] = useState(false);
+  const [cloudVaultEnabled, setCloudVaultEnabled] = useState(false);
 
   const [sessionId, setSessionId] = useState("");
   const [messages, setMessages] = useState([]);
@@ -145,6 +161,39 @@ export default function App() {
 
   const abortRef = useRef(null);
   const chatEndRef = useRef(null);
+  const activeProjectRef = useRef("");
+  const lastHydratedRef = useRef("");
+
+  const authUserId = authSession?.user?.id || "";
+  const isSignedIn = Boolean(authSession?.user);
+  const userEmail = authSession?.user?.email || "";
+  const cloudVaultMode = publicMode && cloudVaultEnabled && isSignedIn;
+
+  useEffect(() => {
+    activeProjectRef.current = activeProject;
+  }, [activeProject]);
+
+  useEffect(() => {
+    if (!supabase) return;
+    let mounted = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setAuthSession(data?.session || null);
+      setAuthReady(true);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      setAuthSession(nextSession || null);
+      setAuthReady(true);
+    });
+
+    return () => {
+      mounted = false;
+      listener?.subscription?.unsubscribe();
+    };
+  }, []);
 
   const loadReports = useCallback(async () => {
     setLoadingReports(true);
@@ -159,6 +208,8 @@ export default function App() {
   }, []);
 
   const hydrateProject = useCallback(async (projectName) => {
+    if (!projectName) return;
+    lastHydratedRef.current = projectName;
     setBootingProject(true);
     setBootError("");
     setProjectStatus(null);
@@ -166,31 +217,71 @@ export default function App() {
       const status = await fetchProjectStatus(projectName);
       setProjectStatus(status);
     } catch (err) {
+      lastHydratedRef.current = "";
       setBootError(err.message || "Failed to connect to project MCP servers.");
     } finally {
       setBootingProject(false);
     }
   }, []);
 
+  const refreshProjectsList = useCallback(async () => {
+    const data = await fetchProjects();
+    const list = data.projects || [];
+    setProjects(list);
+    setMutationsAllowed(data.mutations_allowed === true);
+    setPublicMode(data.public_mode === true);
+    setCloudVaultEnabled(data.cloud_vault_enabled === true);
+    setVaultError(data.vault_error || "");
+    return data;
+  }, []);
+
   useEffect(() => {
+    if (!authReady) return;
+    let cancelled = false;
+
     (async () => {
       try {
-        const data = await fetchProjects();
+        const data = await refreshProjectsList();
+        if (cancelled) return;
         const list = data.projects || [];
-        setProjects(list);
-        const initial = data.default_project || list[0]?.name || "";
-        if (initial) {
-          setActiveProject(initial);
-          await hydrateProject(initial);
+        const current = activeProjectRef.current;
+        const stillVisible = current && list.some((p) => p.name === current);
+        const nextProject = stillVisible ? current : data.default_project || list[0]?.name || "";
+
+        if (nextProject && nextProject !== current) {
+          activeProjectRef.current = nextProject;
+          setActiveProject(nextProject);
+          setSessionId("");
+          setMessages([]);
+          setTraces([]);
+          setLiveStatus("");
+          setActiveServer("");
+          setActiveTool("");
+          await hydrateProject(nextProject);
+        } else if (nextProject && lastHydratedRef.current !== nextProject) {
+          await hydrateProject(nextProject);
+        } else if (!nextProject) {
+          activeProjectRef.current = "";
+          lastHydratedRef.current = "";
+          setActiveProject("");
+          setProjectStatus(null);
         }
       } catch (err) {
-        setBootError(
-          `Backend unreachable (${err.message}). Start FastAPI with: python -m uvicorn api:app --reload --port 8000`
-        );
+        if (!cancelled) {
+          setBootError(
+            `Backend unreachable (${err.message}). Start FastAPI with: python -m uvicorn api:app --reload --port 8000`
+          );
+        }
       }
-      await loadReports();
+      if (!cancelled) {
+        await loadReports();
+      }
     })();
-  }, [hydrateProject, loadReports]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, authUserId, hydrateProject, loadReports, refreshProjectsList]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -203,6 +294,8 @@ export default function App() {
         setPaletteOpen((v) => !v);
       } else if (e.key === "Escape") {
         setPaletteOpen(false);
+        setConnectOpen(false);
+        setAuthOpen(false);
         setModalReport({ filename: "", content: "" });
       }
     };
@@ -212,6 +305,7 @@ export default function App() {
 
   const handleProjectChange = async (newProject) => {
     if (newProject === activeProject || isStreaming) return;
+    activeProjectRef.current = newProject;
     setActiveProject(newProject);
     setSessionId("");
     setMessages([]);
@@ -222,44 +316,52 @@ export default function App() {
     await hydrateProject(newProject);
   };
 
-  const refreshProjectsList = useCallback(async () => {
-  const data = await fetchProjects();
-const list = data.projects || [];
-setProjects(list);
-setMutationsAllowed(data.mutations_allowed === true);
-  return data;
-}, []);
-
-const handleProjectCreated = async (newProjectName) => {
-  await refreshProjectsList();
-  setActiveProject(newProjectName);
-  setSessionId("");
-  setMessages([]);
-  setTraces([]);
-  setLiveStatus("");
-  await hydrateProject(newProjectName);
-};
-
-const handleDeleteProject = async (e, projectName) => {
-  e.stopPropagation();
-  if (isStreaming || projects.length <= 1) return;
-  if (!window.confirm(`Remove project '${projectName}' from projects.json?`)) return;
-
-  try {
-    const res = await deleteProject(projectName);
+  const handleProjectCreated = async (newProjectName) => {
     await refreshProjectsList();
-    if (activeProject === projectName) {
-      const nextProj = res.default_project;
-      setActiveProject(nextProj);
-      setSessionId("");
-      setMessages([]);
-      setTraces([]);
-      await hydrateProject(nextProj);
+    activeProjectRef.current = newProjectName;
+    setActiveProject(newProjectName);
+    setSessionId("");
+    setMessages([]);
+    setTraces([]);
+    setLiveStatus("");
+    await hydrateProject(newProjectName);
+  };
+
+  const handleDeleteProject = async (e, project) => {
+    e.stopPropagation();
+    if (isStreaming || project.readonly || projects.length <= 1) return;
+    const confirmMsg = cloudVaultMode
+      ? `Remove project '${project.name}' and its encrypted credentials from your account?`
+      : `Remove project '${project.name}' from projects.json?`;
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      const res = await deleteProject(project.name);
+      await refreshProjectsList();
+      if (activeProject === project.name) {
+        const nextProj = res.default_project;
+        activeProjectRef.current = nextProj;
+        setActiveProject(nextProj);
+        setSessionId("");
+        setMessages([]);
+        setTraces([]);
+        await hydrateProject(nextProj);
+      }
+    } catch (err) {
+      setBootError(err.message || "Failed to delete project.");
     }
-  } catch (err) {
-    setBootError(err.message || "Failed to delete project.");
-  }
-};
+  };
+
+  const handleSignOut = async () => {
+    if (!supabase) return;
+    abortRef.current?.abort();
+    setIsStreaming(false);
+    setActiveServer("");
+    setActiveTool("");
+    setLiveStatus("");
+    setConnectOpen(false);
+    await supabase.auth.signOut();
+  };
 
   const handleResetChat = async () => {
     if (isStreaming) return;
@@ -413,6 +515,7 @@ const handleDeleteProject = async (e, projectName) => {
   };
 
   const scenarios = INCIDENT_SCENARIOS[activeProject] || INCIDENT_SCENARIOS.default;
+  const bannerError = bootError || vaultError;
 
   return (
     <div className="obsidian-shell">
@@ -459,13 +562,36 @@ const handleDeleteProject = async (e, projectName) => {
             <RotateCcw size={13} />
             <span>New Session</span>
           </button>
+
+          {supabase && cloudVaultEnabled && (
+            isSignedIn ? (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={handleSignOut}
+                title={userEmail ? `Signed in as ${userEmail} — click to sign out` : "Sign out"}
+              >
+                <LogOut size={13} />
+                <span>{userEmail ? userEmail.split("@")[0] : "Sign out"}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => setAuthOpen(true)}
+              >
+                <LogIn size={13} />
+                <span>Sign in</span>
+              </button>
+            )
+          )}
         </div>
       </header>
 
-      {bootError && (
+      {bannerError && (
         <div className="error-strip">
           <AlertTriangle size={14} />
-          <span>{bootError}</span>
+          <span>{bannerError}</span>
         </div>
       )}
 
@@ -475,60 +601,77 @@ const handleDeleteProject = async (e, projectName) => {
         {sidebarOpen && (
           <aside className="left-rail">
             <div className="rail-section">
-  <div className="rail-heading-row">
-    <div className="rail-heading">
-      <Layers size={12} />
-      <span>Projects</span>
-    </div>
-    {mutationsAllowed && (
-      <button
-        type="button"
-        className="icon-btn sm"
-        onClick={() => setConnectOpen(true)}
-        disabled={isStreaming}
-        title="Connect a new project"
-      >
-        <Plus size={12} />
-      </button>
-    )}
-  </div>
-  <div className="project-list">
-    {projects.map((p) => {
-      const isCurrent = p.name === activeProject;
-      return (
-        <div
-          key={p.name}
-          className={`project-card ${isCurrent ? "active" : ""}`}
-          onClick={() => handleProjectChange(p.name)}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") handleProjectChange(p.name);
-          }}
-        >
-          <div className="project-card-top">
-            <span className={`proj-dot ${isCurrent && projectStatus ? "live" : ""}`} />
-            <span className="project-name">{p.name}</span>
-            {p.is_default && <span className="mini-badge">default</span>}
-            {mutationsAllowed && projects.length > 1 && (
-              <button
-                type="button"
-                className="proj-del-btn"
-                onClick={(e) => handleDeleteProject(e, p.name)}
-                title={`Remove ${p.name}`}
-              >
-                <Trash2 size={11} />
-              </button>
-            )}
-          </div>
-          <span className="project-stack">
-            {p.log_provider} · {p.db_type}
-          </span>
-        </div>
-      );
-    })}
-  </div>
-</div>
+              <div className="rail-heading-row">
+                <div className="rail-heading">
+                  <Layers size={12} />
+                  <span>Projects</span>
+                </div>
+                {mutationsAllowed && (
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    onClick={() => setConnectOpen(true)}
+                    disabled={isStreaming}
+                    title="Connect a new project"
+                  >
+                    <Plus size={12} />
+                  </button>
+                )}
+              </div>
+
+              <div className="project-list">
+                {projects.map((p) => {
+                  const isCurrent = p.name === activeProject;
+                  const canDelete = mutationsAllowed && !p.readonly && projects.length > 1;
+                  return (
+                    <div
+                      key={p.name}
+                      className={`project-card ${isCurrent ? "active" : ""}`}
+                      onClick={() => handleProjectChange(p.name)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") handleProjectChange(p.name);
+                      }}
+                    >
+                      <div className="project-card-top">
+                        <span className={`proj-dot ${isCurrent && projectStatus ? "live" : ""}`} />
+                        <span className="project-name">{p.name}</span>
+                        {cloudVaultEnabled && !p.is_public && (
+                          <Lock size={10} title="Private account project" />
+                        )}
+                        {p.is_default && <span className="mini-badge">default</span>}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="proj-del-btn"
+                            onClick={(e) => handleDeleteProject(e, p)}
+                            title={`Remove ${p.name}`}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        )}
+                      </div>
+                      <span className="project-stack">
+                        {p.log_provider} · {p.db_type}
+                      </span>
+                    </div>
+                  );
+                })}
+
+                {supabase && publicMode && cloudVaultEnabled && !isSignedIn && (
+                  <button
+                    type="button"
+                    className="ghost-btn sm"
+                    onClick={() => setAuthOpen(true)}
+                    style={{ width: "100%", justifyContent: "center", marginTop: 4 }}
+                  >
+                    <LogIn size={12} />
+                    <span>Sign in to connect repo</span>
+                  </button>
+                )}
+              </div>
+            </div>
 
             {projectStatus && (
               <div className="rail-section">
@@ -577,7 +720,7 @@ const handleDeleteProject = async (e, projectName) => {
                 ) : (
                   reports.map((rep) => (
                     <button
-                      key={rep.filename}
+                      key={`${rep.scope || "public"}:${rep.filename}`}
                       type="button"
                       className="rail-report-item"
                       onClick={() => handleOpenReport(rep.filename)}
@@ -761,10 +904,13 @@ const handleDeleteProject = async (e, projectName) => {
       />
 
       <ConnectProjectModal
-  open={connectOpen}
-  onClose={() => setConnectOpen(false)}
-  onCreated={handleProjectCreated}
-/>
+        open={connectOpen}
+        onClose={() => setConnectOpen(false)}
+        onCreated={handleProjectCreated}
+        cloudVaultMode={cloudVaultMode}
+      />
+
+      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} />
 
       {/* Ctrl+K Command Palette */}
       <CommandPalette

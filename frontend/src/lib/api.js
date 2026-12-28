@@ -1,3 +1,11 @@
+import { getAccessToken } from "./supabase";
+
+async function authHeaders(extra = {}) {
+  const token = await getAccessToken();
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra };
+}
+
+
 const API_BASE = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
 async function requestJson(path, options = {}) {
