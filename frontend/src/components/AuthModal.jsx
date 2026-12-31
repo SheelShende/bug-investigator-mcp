@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { TrisectMark } from "./TrisectLogo";
 import {
   X,
   Bug,
@@ -94,12 +95,12 @@ export default function AuthModal({ open, onClose }) {
         <div className="modal-header">
           <div className="modal-title auth-title-wrap">
             <span className="brand-mark auth-brand-mark">
-              <Bug size={14} />
-            </span>
-            <div className="auth-heading-stack">
-              <strong id="auth-modal-title">
-                {mode === "signin" ? "Sign in to Bug Investigator" : "Create your account"}
-              </strong>
+  <TrisectMark size={26} />
+</span>
+<div className="auth-heading-stack">
+  <strong id="auth-modal-title">
+    {mode === "signin" ? "Sign in to Trisect" : "Create your account"}
+  </strong>
               <span className="modal-sub">
                 {mode === "signin"
                   ? "Access your encrypted cloud project vault"

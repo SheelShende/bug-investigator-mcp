@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import TrisectLogo from "./components/TrisectLogo";
 import remarkGfm from "remark-gfm";
 import {
   Bug,
@@ -533,9 +534,9 @@ export default function App() {
 
           <div className="brand">
             <span className="brand-mark">
-              <Bug size={14} />
+              <TrisectLogo size={24} />
             </span>
-            <span className="brand-name">Bug Investigator</span>
+            <span className="brand-name">Trisect</span>
             <span className="brand-sep">/</span>
             <span className="brand-project">{activeProject || "connecting"}</span>
           </div>
