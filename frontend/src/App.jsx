@@ -533,12 +533,9 @@ export default function App() {
           </button>
 
           <div className="brand">
-            <span className="brand-mark">
-              <TrisectLogo size={24} />
-            </span>
-            <span className="brand-name">Trisect</span>
-            <span className="brand-sep">/</span>
-            <span className="brand-project">{activeProject || "connecting"}</span>
+            <TrisectLogo size={24} />
+<span className="...">{/* existing slash: / */}</span>
+<span className="...">{activeProject || "connecting"}</span>
           </div>
         </div>
 

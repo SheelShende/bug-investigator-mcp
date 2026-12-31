@@ -2047,13 +2047,18 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
   line-height: 1;
   user-select: none;
 }
 
 .trisect-mark {
   display: block;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
+  background: transparent;
   filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.18));
 }
 
@@ -2064,6 +2069,7 @@ body,
   letter-spacing: 0.12em;
   color: #f8fafc;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 /* Remove the boxed square around the prism inside AuthModal */
